@@ -11,7 +11,7 @@ struct StoredProof: Codable, Identifiable, Hashable {
     let id: String                 // local UUID (not the proof's internal id)
     let proofB64: String           // base64-standard of proofBytes (shareable)
     let regionISO: String?         // ISO alpha-2 for country proofs, else nil
-    let regionLabel: String        // display, e.g. "Germany"
+    let regionLabel: String        // display, e.g. "In Germany" ("Germany" in older records)
     let level: String              // proof level, e.g. "ON_EARTH" / "COUNTRY"
     let generatedAtMs: Int64       // the proof's own signed timestamp
     let createdAt: Date            // when this device stored it
@@ -19,6 +19,10 @@ struct StoredProof: Codable, Identifiable, Hashable {
     let predicateResult: String?   // "inside" / "outside" / "indeterminate"; nil if imported
     let imported: Bool             // arrived via share/AirDrop rather than generated here
     let sizeBytes: Int
+    /// Generate's region type ("circle", …) and its parameters with coordinates
+    /// rounded to 2 decimals; nil for imported proofs and older records.
+    var regionType: String? = nil
+    var regionParams: String? = nil
 
     var proofBytes: Data { Data(base64Encoded: proofB64) ?? Data() }
     /// nil = nothing to grade: an imported proof, or a licence that hides the score.

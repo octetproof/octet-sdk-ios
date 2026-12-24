@@ -6,6 +6,7 @@ import OctetSDK
 /// picker, map, the Generate button and the predicate result card.
 struct GenerateView: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var settings: AppSettings
 
     var body: some View {
         ScrollView {
@@ -23,6 +24,7 @@ struct GenerateView: View {
                 map
                 generateButton
                 forceFreshRow
+                plausibleRow
                 if let result = model.lastResult {
                     ResultCard(result: result)
                         .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
@@ -53,22 +55,27 @@ struct GenerateView: View {
         .channelTitleTap()
     }
 
+    /// Region type dropdown, then that type's parameters, then why Generate is
+    /// disabled (if it is).
     private var regionRow: some View {
-        HStack {
-            Text("Region").foregroundStyle(.secondary)
-            Spacer()
-            // A pushed, searchable picker — not a .menu Picker: the menu rebuilds
-            // (and its scroll resets) every time the map / location republishes.
-            NavigationLink {
-                CountryPickerView()
-            } label: {
-                HStack(spacing: 4) {
-                    Text("\(model.selectedCountry.name) (\(model.selectedCountry.id))")
-                    Image(systemName: "chevron.right").font(.caption2)
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            HStack {
+                Text("Region type").foregroundStyle(.secondary)
+                Spacer()
+                // A short, fixed list, so a .menu Picker is fine here (the long
+                // country list stays a pushed, searchable view).
+                Picker("Region type", selection: $model.region.kind) {
+                    ForEach(RegionKind.offered) { Text($0.title).tag($0) }
                 }
-                .foregroundStyle(Theme.accent)
+                .pickerStyle(.menu)
+                .tint(Theme.accent)
+            }
+            RegionParamsView()
+            if let problem = model.region.problem {
+                Text(problem).font(.caption).foregroundStyle(Theme.warn)
             }
         }
+        .disabled(model.isGenerating)
     }
 
     private var map: some View {
@@ -92,7 +99,7 @@ struct GenerateView: View {
             .frame(maxWidth: .infinity).padding(.vertical, 4)
         }
         .buttonStyle(.borderedProminent).tint(Theme.accent)
-        .disabled(!model.isReady || model.isGenerating)
+        .disabled(!model.isReady || model.isGenerating || model.region.problem != nil)
     }
 
     private var forceFreshRow: some View {
@@ -105,6 +112,19 @@ struct GenerateView: View {
         }
         .tint(Theme.accent)
         .disabled(model.isGenerating)
+    }
+
+    private var plausibleRow: some View {
+        Toggle(isOn: Binding(get: { settings.answerAreaAtPlausible },
+                             set: { model.setAnswerAreaAtPlausible($0) })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Answer area questions at PLAUSIBLE").font(.subheadline)
+                Text("Lets city, circle, ellipse and box questions be answered from a plausible location, not only a verified one. Off is the SDK default. Changing it restarts the SDK.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .tint(Theme.accent)
+        .disabled(model.isGenerating || model.sdkState == .starting)
     }
 }
 
@@ -147,11 +167,12 @@ struct ResultCard: View {
     private var kind: StatusKind {
         switch result.result { case .yes: return .ok; case .no: return .bad; case .indeterminate: return .warn }
     }
+    /// The answer, then the question, e.g. "Yes · Within 50 m of 51.50, −0.12".
     private var headline: String {
         switch result.result {
-        case .yes: return "Inside \(result.regionLabel)"
-        case .no: return "Outside \(result.regionLabel)"
-        case .indeterminate: return "Indeterminate"
+        case .yes: return "Yes · \(result.regionLabel)"
+        case .no: return "No · \(result.regionLabel)"
+        case .indeterminate: return "Indeterminate · \(result.regionLabel)"
         }
     }
 
@@ -171,6 +192,12 @@ struct ResultCard: View {
                         if result.fresh { Chip(text: "✓ fresh", tint: Theme.pass) }
                         else { Chip(text: "cached") }
                     }
+                }
+                if let text = result.reasonText {
+                    Text(text).font(.footnote)
+                }
+                if let code = result.reasonCode {
+                    Text(code).font(Theme.mono(11)).foregroundStyle(.secondary)
                 }
                 if let b = result.battery { batteryLine(b) }
                 if let stored = result.stored {
@@ -203,6 +230,117 @@ struct ResultCard: View {
         HStack(spacing: 4) {
             Text(text).font(.footnote).foregroundStyle(.secondary)
             InfoButton(key: "Battery used")
+        }
+    }
+}
+
+// MARK: - Region parameters
+
+/// The fields for the selected region type. Every field writes straight into
+/// `model.region`, which validates and persists it.
+struct RegionParamsView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        switch model.region.kind {
+        case .country:
+            HStack {
+                Text("Country").foregroundStyle(.secondary)
+                Spacer()
+                // A pushed, searchable picker — not a .menu Picker: the menu rebuilds
+                // (and its scroll resets) every time the map / location republishes.
+                NavigationLink {
+                    CountryPickerView()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("\(model.selectedCountry.name) (\(model.selectedCountry.id))")
+                        Image(systemName: "chevron.right").font(.caption2)
+                    }
+                    .foregroundStyle(Theme.accent)
+                }
+            }
+        case .subdivision:
+            field("ISO 3166-2 code", "GB-ENG", $model.region.subdivision, caps: true)
+        case .city:
+            field("City", "London", $model.region.city)
+        case .circle:
+            centreFields
+            Picker("Radius", selection: $model.region.radiusM) {
+                ForEach(circleRadiiM, id: \.self) { m in
+                    Text(m >= 1_000 ? "\(m / 1_000) km" : "\(m) m").tag(m)
+                }
+            }
+            .pickerStyle(.segmented)
+        case .ellipse:
+            centreFields
+            field("Semi-major axis (m)", "200", $model.region.semiMajorM, numeric: true)
+            field("Semi-minor axis (m)", "100", $model.region.semiMinorM, numeric: true)
+            field("Rotation (°)", "0", $model.region.rotationDeg, numeric: true)
+        case .box:
+            locationButton
+            field("Latitude min", "", $model.region.latMin, numeric: true)
+            field("Latitude max", "", $model.region.latMax, numeric: true)
+            field("Longitude min", "", $model.region.lonMin, numeric: true)
+            field("Longitude max", "", $model.region.lonMax, numeric: true)
+            altitudeFields
+        case .cells:
+            cellFields
+        case .earth:
+            field("Max altitude (m)", "10000", $model.region.earthMaxAltM, numeric: true)
+        case .voxels:
+            cellFields
+            altitudeFields
+        }
+    }
+
+    private var locationButton: some View {
+        Button {
+            model.useCurrentLocation()
+        } label: {
+            Label("Use my location", systemImage: "location.fill").font(.subheadline)
+        }
+        .tint(Theme.accent)
+        .disabled(model.userLocation == nil)
+    }
+
+    @ViewBuilder private var centreFields: some View {
+        locationButton
+        field("Centre latitude", "", $model.region.lat, numeric: true)
+        field("Centre longitude", "", $model.region.lon, numeric: true)
+    }
+
+    @ViewBuilder private var altitudeFields: some View {
+        field("Altitude min (m)", "-100", $model.region.altMinM, numeric: true)
+        field("Altitude max (m)", "1000", $model.region.altMaxM, numeric: true)
+    }
+
+    /// The SDK has no public lat/lon → S2 cell helper, so the cell is a token:
+    /// typed in, or a sample cell (London) at a chosen level.
+    @ViewBuilder private var cellFields: some View {
+        field("S2 cell token", "487604cc", $model.region.s2Token, lowercase: true)
+        Menu {
+            ForEach(S2Token.sampleLevels, id: \.self) { level in
+                Button("Level \(level)") {
+                    model.region.s2Token = S2Token.token(S2Token.parent(S2Token.sampleLeaf, level: level))
+                }
+            }
+        } label: {
+            Label("Sample cell (London) at level…", systemImage: "square.grid.3x3").font(.subheadline)
+        }
+        .tint(Theme.accent)
+    }
+
+    private func field(_ title: String, _ prompt: String, _ text: Binding<String>,
+                       numeric: Bool = false, caps: Bool = false, lowercase: Bool = false) -> some View {
+        HStack {
+            Text(title).foregroundStyle(.secondary)
+            Spacer()
+            TextField(prompt, text: text)
+                .multilineTextAlignment(.trailing)
+                .keyboardType(numeric ? .numbersAndPunctuation : .default)
+                .textInputAutocapitalization(caps ? .characters : (lowercase ? .never : .words))
+                .autocorrectionDisabled()
+                .frame(maxWidth: 170)
         }
     }
 }

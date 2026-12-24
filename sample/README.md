@@ -2,7 +2,9 @@
 
 A SwiftUI demo of the public v1 SDK surface, built around two tabs:
 
-- **Generate** — pick a region, watch the proof pipeline run (*SDK
+- **Generate** — pick a region type (country, subdivision, city, circle,
+  ellipse, 3D box or Earth) and fill in its parameters. Circle, ellipse
+  and box start from your current location. Then watch the proof pipeline run (*SDK
   initialized → sensors warmed up → location fixed → proof generated*,
   with per-step timings and a map of your position), and get the
   predicate answer (`sdk.loc.isWithin(...)`). The result card shows the
@@ -16,10 +18,25 @@ A SwiftUI demo of the public v1 SDK surface, built around two tabs:
   (nothing finer than its level). Proofs can be exported / imported as
   `.octetproof` files over AirDrop, Files, or the share sheet.
 
+### Answer area questions at PLAUSIBLE
+
+The Generate tab has a switch, **Answer area questions at PLAUSIBLE**,
+which is on in this sample. It sets
+`AdvancedConfig.acceptPlausibleContainment` when the sample starts the
+SDK. The SDK default is off.
+
+- **On:** city, circle, ellipse and box questions can be answered from a
+  plausible location as well as a verified one. A yes then means verified
+  or plausible. Read the proof's confidence to tell them apart.
+- **Off:** those questions are answered only from a verified location.
+  Otherwise the answer is indeterminate.
+
+Changing the switch restarts the SDK. When an answer is indeterminate,
+the result card says why.
+
 ## Setup (activation)
 
-**The SDK activates by attesting the app instance — there is no license key
-to paste.** On a real device it uses **Apple App Attest** and bootstraps its
+**The SDK activates by attesting the app instance.** On a real device it uses **Apple App Attest** and bootstraps its
 licence automatically on first launch. Copy the local config and set your
 activation server:
 
@@ -78,6 +95,6 @@ confidence).
 | Area | Files |
 |---|---|
 | App shell / model | `OctetSampleApp.swift`, `RootView.swift`, `AppModel.swift`, `AppSettings.swift` |
-| Generate | `GenerateView.swift` (pipeline, map, result) |
+| Generate | `GenerateView.swift` (pipeline, region type and parameters, map, result), `RegionChoice.swift` (region types, validation, labels) |
 | Verify + proofs | `VerifyView.swift`, `VerifyDetailView.swift`, `ViewRawView.swift`, `ImportPreviewView.swift`, `ProofStore.swift`, `ProofFile.swift`, `Models.swift` |
 | Shared | `Theme.swift`, `Regions.swift`, `InfoButton.swift`, `LocalConfig.swift.example` |

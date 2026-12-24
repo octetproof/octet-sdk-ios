@@ -52,13 +52,13 @@ Add the package with Swift Package Manager. In Xcode choose **File → Add Packa
 with the repository URL, or add it to `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/octetproof/octet-sdk-ios", exact: "3.1.2"),
+.package(url: "https://github.com/octetproof/octet-sdk-ios", exact: "4.0.0"),
 ```
 
 Add the `OctetSDK` product to your target. With Carthage, use the binary spec:
 
 ```
-binary "https://raw.githubusercontent.com/octetproof/octet-sdk-ios/main/OctetSDK.json" ~> 3.1
+binary "https://raw.githubusercontent.com/octetproof/octet-sdk-ios/main/OctetSDK.json" ~> 4.0
 ```
 
 Requires iOS 16, Xcode 15 and Swift 5.9. A real device is needed for App Attest. The

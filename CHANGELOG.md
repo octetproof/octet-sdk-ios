@@ -5,6 +5,137 @@ All notable changes to the OctetSDK for iOS are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [4.0.0] — 2026-12-24
+
+> Major release, in lockstep with Android 4.0.0. Read _Changed (breaking)_ before upgrading,
+> or the upgrade guide on octetproof.com.
+
+### Changed (breaking)
+- **Update `octet-verify` to 1.11.0 before you ship this version.** Every proof now commits
+  the licence it was made under. Verifiers at 1.10 and older report every 4.0 proof as a
+  semantic-binding failure. 1.11.0 also verifies 3.x proofs, so update it first. The current
+  release is 1.16.1.
+  `Octet.verify` on the device already handles it.
+- **`BootstrapReason` has a new case, `licenseIdNotCanonical`.** `Octet.start` fails with it
+  when the licence it activated can't be committed into proofs. Contact Octet support if you
+  see it. A `switch` over `BootstrapReason` without a default branch no longer compiles.
+- **`OctetRegion.Shape` and `ProofRegion` have new cases.** A `switch` over them without a
+  default branch no longer compiles. Add the cases or a default branch.
+- **Background proofs are on by default.** The SDK keeps working while your app is closed when
+  your app has the `location` background mode, the Always usage string and the person's Always
+  grant. Without them it works only while your app is open and `Octet.start` logs a warning
+  naming what is missing. Call `Octet.start` early at every launch. To turn it off, set
+  `OctetConfig(background: .off)`. See "Working while your app is closed" in INTEGRATION.md.
+
+### Added
+- **Verdict categories.** Where Octet has enabled the assurance tier for your licence,
+  `LocationProof.verdictCategory` and `ProofVerification.verdictCategory` give the signed tier
+  as a category from 1 (`CONTRADICTED`) to 5 (`HIGH`), and JSON adds `verdict_category`. The
+  proof itself is unchanged. Don't present level 1 or 2 to a person as an accusation. See
+  "Verdict categories" in INTEGRATION.md.
+- **`OctetRegion.cellSet(cells:)`** with the `S2Cell` type: a canonical set of S2 cells as a
+  query region. `isWithin` and `isOutside` answer it on the device with a fresh proof.
+- **Subdivisions answer worldwide.** Subdivision questions answer at the first level of
+  ISO 3166-2 in every country that has one (for example `GB-ENG`, French regions, German
+  states), decided on the device, the same way in direct and gateway mode. They used to answer
+  only in the United States. An overseas territory answers its own subdivision code (for
+  example `FR-NC` for New Caledonia), and its country answer stays the territory's own code.
+- **Two more diagnostic counters.** When telemetry is on, the SDK also counts whether its
+  built-in border map agrees with the country it resolved, and whether the first position after
+  an app restart is consistent with the last one. Fixed labels only, no coordinates and no
+  country codes. They are diagnostic signals like the others in "Usage telemetry" in
+  INTEGRATION.md, so `flagsEnabled = false` turns them off.
+
+### Changed
+- **City, circle and box claims no longer reveal where the device is.** A proof's claimed region
+  is now a fixed area that contains the device, not an area centred on it. If you show the claim
+  on a map, label it as an area, not as the user's position. A circle query near the edge of its
+  circle answers `.indeterminate` more often. Small circles bottom out at about 50 m:
+  `contains(center:tol:)` and circle queries can't confirm a radius much below that (more when
+  the fix is less accurate), and answer unknown instead.
+- **A city query now answers unknown instead of no.** `isWithin(.city(name:))` returns
+  `.indeterminate`, because a proof does not name the city the device is in. Treat it as
+  unknown, not as outside.
+- **Assurance tiers now mean the same on iOS and Android.** An iOS proof is still
+  `PLAUSIBLE` at best; no change is needed in your code.
+- **Jailbroken devices are handled the same on iOS and Android.** A jailbreak found on the
+  device no longer refuses a proof by itself. The proof is still issued at a lower assurance,
+  and the SDK refuses with the tampering reason only when other evidence confirms it, or when a
+  hooking tool is injected into your app. If your
+  app must deny every jailbroken device, enforce that in your own policy.
+- **Release downloads are verified with cosign 3 or later.** The checksum signature is now
+  one `SHASUMS256.txt.sigstore.json` bundle instead of a `.sig` and `.pem`, and each release
+  adds signed SLSA build provenance for the framework. If you verify downloads by hand, update
+  your commands from "Verifying your OctetSDK download" in INTEGRATION.md.
+- **`ConfidenceSummary.overallScore` is no longer deprecated, and is always `0` in this
+  release.** It stays in the API so code that reads it keeps working, whatever your licence
+  enables. `toStr()` prints no `conf=`.
+- **`verifyOnline` accepts a Play Integrity token up to 65 minutes old** when the
+  token is tied to the key that signed the proof, which every token from this SDK
+  version is. A token with no key tie is still held to `VerifyOptions.maxAgeSeconds`.
+  The proof's own freshness limit is unchanged.
+- **Ellipse queries answer `YES` or `NO`.** `isWithin`, `isOutside` and `contains` with an
+  `OctetRegion.ellipse` whose axes differ used to answer `INDETERMINATE` with reason
+  `notYetReleased`. They now answer `YES` or `NO`, and `INDETERMINATE` when the proof can't
+  settle the question.
+- **A `forceFresh` proof reflects the device at the moment you ask.** The SDK runs its location
+  checks again after your call, so the proof carries the current cell network, Wi-Fi and
+  airplane-mode state, not the state from up to a minute before. This usually adds less than a
+  second. When no check made after your call completes within about 10 seconds, the answer is
+  `INDETERMINATE` with reason `noFix`.
+- **Licence terms.** This release ships under the Octet mobile SDK terms v01.04.2027:
+  https://octetproof.com/terms/mobile/v01.04.2027/
+- **A subdivision answer needs 1.5 km of clearance from an internal border** (was 400 m).
+  Near the border between two subdivisions of the same country, a subdivision question answers
+  `INDETERMINATE` until the device's accuracy area is at least 1.5 km from that border. US state
+  questions near a state line return this answer more often. Country answers are unchanged.
+- **The SDK is larger.** A larger border map for worldwide subdivisions adds about
+  6 MB to an iOS app.
+- **With `background` set to `.off`, the SDK stops when your app leaves the screen**, even if
+  your app keeps running there for its own reasons (its own background location or audio),
+  and starts again when your app is back. While it is stopped, asking for a proof returns a
+  cached proof, `staleFix` when the cached proofs are older, or `noFix` when there is none or
+  you pass `forceFresh`. A proof already being made when your app leaves the screen is
+  finished.
+- **TLS pins.** With `enableCertPinning` on, the SDK pins the certificates of Octet's own
+  hosts, so connections to them through a TLS-inspecting proxy fail. 4.0.0 also matches
+  Octet's backup pin, so a certificate change on Octet's side no longer breaks pinned
+  connections. If you turned pinning on, upgrade.
+
+### Deprecated
+- **`OctetRegion.polygonSet(cells:)` and `RegionBuilder.polygonSet`.** Use `cellSet` with S2
+  cells for new code. Existing code keeps working: `polygon_set` regions still decode, and
+  verifiers keep accepting them.
+
+### Removed
+- **`Octet.creditStatus()` and `CreditStatus`** (deprecated in 3.1.0). To learn that your
+  account accepts no new devices, handle
+  `LicenseError.bootstrapFailed(reason: .newDevicesBlocked(upgradeUrl:))` from `Octet.start`
+  and show its `upgradeUrl`. Usage reporting itself is unchanged and never blocks a proof.
+- **`OctetConfig.licenseKey`** (deprecated in 3.1.0). Remove the `licenseKey:` argument from your
+  `OctetConfig(...)` call. Activation is unchanged.
+- **`spoofingRiskScore`, `sensorContributions` and `flags` on `ConfidenceSummary`** (deprecated
+  in 3.1.0). `toJson()` and `toJsonl()` no longer write `spoofing_risk_score` or `flags`. Remove
+  code that reads them.
+- **`VerifyOptions.requireVerdict` and `RequiredVerdict`** (deprecated in 3.1.0). `Octet.verify`
+  no longer adds a `verdict-required` check. Where the assurance tier is enabled for your
+  licence, read `ProofVerification.spoofingVerdict` and refuse the tiers you don't accept.
+
+### Security
+- **The released xcframework no longer writes the SDK's internal diagnostic log
+  to the device.** The message text was already marked private, but the category
+  stayed readable and warnings and errors were stored on the device. Only a
+  debug build of the SDK writes that log now.
+
+### Known limitations
+- **What a proof can answer.** Circle, ellipse, box and city-level answers at `PLAUSIBLE`
+  need `OctetConfig.advanced.acceptPlausibleContainment = true`, otherwise they answer
+  `INDETERMINATE` (`insufficientPrecision`). Subdivision questions in 43 countries
+  answer `INDETERMINATE` (`regionUnresolved`). The upgrade guide lists them. City questions by name answer `INDETERMINATE`
+  (`noProofAtResolution`): ask with a circle around the city instead. A circle smaller than
+  the proof's claimed area, which grows as location accuracy drops, answers `INDETERMINATE`
+  (`noProofAtResolution`). See the upgrade guide.
+
 ## [3.1.2] — 2026-11-10
 
 > Patch release, in lockstep with Android 3.1.2.

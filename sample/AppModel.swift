@@ -43,6 +43,10 @@ struct GenerateResult {
     let fresh: Bool
     let stored: StoredProof?
     var battery: BatteryCost?
+    /// Why the answer is indeterminate, in plain words; nil otherwise.
+    var reasonText: String?
+    /// The raw `OctetVerdict.reason` code, shown by the internal channel only.
+    var reasonCode: String?
 }
 
 /// Battery consumed across one proof run. iOS exposes only a coarse charge level
@@ -75,7 +79,14 @@ final class AppModel: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var sdkState: SDKState = .idle
     @Published var licenseLine: String = ""
     @Published var licenseNotice: String?
-    @Published var selectedCountry: Country = defaultCountry
+    /// The region Generate proves: type + parameters, kept across restarts.
+    @Published var region: RegionChoice {
+        didSet { if region != oldValue { settings.saveRegion(region) } }
+    }
+    var selectedCountry: Country {
+        let iso = region.effectiveCountryISO
+        return demoCountries.first(where: { $0.id == iso }) ?? Country(id: iso, name: countryName(for: iso))
+    }
     @Published var steps: [PipelineStep] = []
     @Published var isGenerating = false
     /// When on, Generate bypasses the freshness cache and mints a brand-new proof
@@ -100,13 +111,15 @@ final class AppModel: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var startTask: Task<Void, Never>?
 
     // Region-picker defaulting: seed the picker from the device's GPS country on
-    // the first fix, unless the user has already chosen one.
+    // the first fix, unless the user has already chosen one (a choice is kept
+    // across restarts in `region.countryISO`).
     private var didAutoSelectCountry = false
-    private var userOverrodeCountry = false
+    private var userOverrodeCountry: Bool { region.countryISO != nil }
 
     init(store: ProofStore, settings: AppSettings) {
         self.store = store
         self.settings = settings
+        self.region = settings.loadRegion()
         super.init()
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
@@ -141,6 +154,8 @@ final class AppModel: NSObject, ObservableObject, CLLocationManagerDelegate {
                 self.cameraPosition = .region(MKCoordinateRegion(
                     center: coord, span: MKCoordinateSpan(latitudeDelta: 0.05, longitudeDelta: 0.05)))
                 self.autoSelectCountry(from: CLLocation(latitude: coord.latitude, longitude: coord.longitude))
+                // Circle / ellipse / box default to where the device is.
+                self.region.fillLocationIfEmpty(lat: coord.latitude, lon: coord.longitude)
             }
         }
     }
@@ -150,8 +165,13 @@ final class AppModel: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// The user explicitly picked a region — record it so the GPS default won't
     /// override their choice.
     func userSelectedCountry(_ c: Country) {
-        selectedCountry = c
-        userOverrodeCountry = true
+        region.countryISO = c.id
+    }
+
+    /// "Use my location": centre (and box) from the latest fix.
+    func useCurrentLocation() {
+        guard let loc = userLocation else { return }
+        region.useLocation(lat: loc.latitude, lon: loc.longitude)
     }
 
     /// One-time: default the region picker to the device's actual GPS country
@@ -165,7 +185,7 @@ final class AppModel: NSObject, ObservableObject, CLLocationManagerDelegate {
                   let match = demoCountries.first(where: { $0.id == iso }) else { return }
             Task { @MainActor in
                 guard let self, !self.userOverrodeCountry else { return }
-                self.selectedCountry = match
+                self.region.gpsCountryISO = match.id
             }
         }
     }
@@ -174,6 +194,26 @@ final class AppModel: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard status == .authorizedWhenInUse || status == .authorizedAlways else { return }
         locationManager.startUpdatingLocation()
         guard startTask == nil, sdk == nil else { return }
+        startSDK()
+    }
+
+    /// "Answer area questions at PLAUSIBLE": persist it and restart the SDK with it.
+    func setAnswerAreaAtPlausible(_ on: Bool) {
+        guard on != settings.answerAreaAtPlausible else { return }
+        settings.answerAreaAtPlausible = on
+        // Before location is granted the SDK isn't running; the first start reads the setting.
+        guard let running = sdk, !isGenerating else { return }
+        sdk = nil
+        lastResult = nil
+        sdkState = .starting
+        log("sdk restart: plausible area answers \(on ? "on" : "off")")
+        Task { @MainActor in
+            await running.close()
+            self.startSDK()
+        }
+    }
+
+    private func startSDK() {
         sdkState = .starting
         markActive("init")
         log("sdk.start requested")
@@ -186,12 +226,12 @@ final class AppModel: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let logLevel = Channel.logLevel()
                 let creditServiceUrl = Channel.creditServiceUrl(activationServerUrl: LocalConfig.activationServerUrl)
                 let config = OctetConfig(
-                    licenseKey: LocalConfig.licenseKey,
                     proofUploadUrl: settings.uploadsEnabled ? LocalConfig.activationServerUrl : nil,
                     creditServiceUrl: creditServiceUrl,
                     advanced: AdvancedConfig(
                         activationServerUrl: LocalConfig.activationServerUrl,
-                        logLevel: logLevel))
+                        logLevel: logLevel,
+                        acceptPlausibleContainment: settings.answerAreaAtPlausible))
                 let started = try await Octet.start(config: config, startPosition: nil)
                 self.sdk = started
                 complete("init", since: t0)
@@ -215,11 +255,14 @@ final class AppModel: NSObject, ObservableObject, CLLocationManagerDelegate {
     // MARK: - generate
 
     func generate() async {
-        guard let sdk = sdk, !isGenerating else { return }
+        // Snapshot the choice: the proof is stored under what was asked, even if
+        // the fields are edited while it runs.
+        let choice = region
+        guard let sdk = sdk, !isGenerating, let query = choice.makeRegion() else { return }
         isGenerating = true
         lastResult = nil
         resetForGenerate()
-        log(forceFresh ? "generate: region \(selectedCountry.id) (force-fresh)" : "generate: region \(selectedCountry.id)")
+        log(forceFresh ? "generate: region \(choice.logTag) (force-fresh)" : "generate: region \(choice.logTag)")
 
         UIDevice.current.isBatteryMonitoringEnabled = true
         let battStart = UIDevice.current.batteryLevel
@@ -227,8 +270,7 @@ final class AppModel: NSObject, ObservableObject, CLLocationManagerDelegate {
         let t0 = Date()
 
         let animator = Task { await animateSteps() }
-        let verdict = await sdk.loc.isWithin(region: .country(isoCode: selectedCountry.id),
-                                             atTime: Date(), forceFresh: forceFresh)
+        let verdict = await sdk.loc.isWithin(region: query, atTime: Date(), forceFresh: forceFresh)
         // Let the pipeline animation finish its minimum run so a fast (cached) proof
         // is still a visibly NEW run, not a silent flash of the old checkmarks.
         _ = await animator.value
@@ -244,7 +286,7 @@ final class AppModel: NSObject, ObservableObject, CLLocationManagerDelegate {
 
         var stored: StoredProof?
         if let proof = verdict.proof {
-            let sp = makeStoredProof(from: proof, result: verdict.result, score: score)
+            let sp = makeStoredProof(from: proof, choice: choice, result: verdict.result, score: score)
             let isNew = store.add(sp)
             stored = sp
             log(isNew ? "proof built (\(proof.proofBytes.count) B) · stored" : "proof already stored")
@@ -253,13 +295,16 @@ final class AppModel: NSObject, ObservableObject, CLLocationManagerDelegate {
             log("no proof produced (\(reasonLabel(verdict.reason)))")
         }
 
+        let indeterminate = verdict.result == .indeterminate
         lastResult = GenerateResult(
             result: verdict.result,
-            regionLabel: selectedCountry.name,
+            regionLabel: choice.label,
             score: score,
             fresh: fresh,
             stored: stored,
-            battery: battery)
+            battery: battery,
+            reasonText: indeterminate ? indeterminateText(verdict.reason, kind: choice.kind) : nil,
+            reasonCode: indeterminate && Channel.showsReasonCode ? reasonLabel(verdict.reason) : nil)
         isGenerating = false
     }
 
@@ -285,31 +330,32 @@ final class AppModel: NSObject, ObservableObject, CLLocationManagerDelegate {
         return BatteryCost(pct: pct, charging: charging, durationSec: duration)
     }
 
-    /// A licence that doesn't expose the score gets a ConfidenceSummary
-    /// of neutral values only (0, empty). That means "not reported", not "weak", so the
+    /// A licence that doesn't expose the score gets `overallScore = 0` (4.0 dropped the
+    /// other summary fields). That means "not reported", not "weak", so the
     /// sample shows no score or bucket rather than a red LOW 0.00. Read from the summary,
     /// not `LocationProof.spoofingVerdict`: the public build pins a published SDK that
     /// predates that field. LOCKSTEP with Android `reportedScore`.
     static func reportedScore(_ verdict: OctetVerdict) -> Double? {
         let c = verdict.confidence
-        let hidden = c.overallScore == 0 && c.spoofingRiskScore == 0
-            && c.sensorContributions.isEmpty && c.flags.isEmpty
-        return hidden ? nil : c.overallScore
+        return c.overallScore == 0 ? nil : c.overallScore
     }
 
-    private func makeStoredProof(from proof: LocationProof, result: OctetVerdict.Result, score: Double?) -> StoredProof {
+    private func makeStoredProof(from proof: LocationProof, choice: RegionChoice,
+                                 result: OctetVerdict.Result, score: Double?) -> StoredProof {
         StoredProof(
             id: UUID().uuidString,
             proofB64: proof.proofBytes.base64EncodedString(),
-            regionISO: selectedCountry.id,
-            regionLabel: selectedCountry.name,
+            regionISO: choice.kind == .country ? choice.effectiveCountryISO : nil,
+            regionLabel: choice.label,
             level: levelLabel(proof.level),
             generatedAtMs: proof.timestampMs,
             createdAt: Date(),
             confidenceScore: score,
             predicateResult: resultLabel(result),
             imported: false,
-            sizeBytes: proof.proofBytes.count)
+            sizeBytes: proof.proofBytes.count,
+            regionType: choice.kind.rawValue,
+            regionParams: choice.params)
     }
 
     // MARK: - verify
@@ -432,8 +478,43 @@ final class AppModel: NSObject, ObservableObject, CLLocationManagerDelegate {
         switch r { case .yes: return "inside"; case .no: return "outside"; case .indeterminate: return "indeterminate" }
     }
 
+    /// The reason code as Android names it (`insufficientPrecision` → `INSUFFICIENT_PRECISION`).
     func reasonLabel(_ r: OctetVerdict.ReasonCode) -> String {
-        "\(r)"
+        "\(r)".reduce(into: "") { out, c in
+            if c.isUppercase { out += "_" }
+            out += c.uppercased()
+        }
+    }
+
+    /// Why an answer is indeterminate, plus the setting hint when it would help. LOCKSTEP
+    /// with Android `SampleViewModel.indeterminateText`: same words on both platforms.
+    private func indeterminateText(_ reason: OctetVerdict.ReasonCode, kind: RegionKind) -> String {
+        let text = Self.reasonText(reason)
+        let hint = reason == .insufficientPrecision && kind.belowSubdivision && !settings.answerAreaAtPlausible
+        return hint ? "\(text) Turn on 'Answer area questions at PLAUSIBLE' to answer it." : text
+    }
+
+    private static func reasonText(_ reason: OctetVerdict.ReasonCode) -> String {
+        switch reason {
+        case .insufficientPrecision: return "This location can't be proven this precisely now."
+        case .noProofAtResolution: return "No proof this precise is available yet."
+        case .noFix: return "No location fix yet. Wait a moment and try again."
+        case .staleFix: return "The last location fix is too old to answer this."
+        case .regionUnresolved: return "The current region couldn't be worked out."
+        case .spoofingDetected: return "The location looks faked, so there is no answer."
+        case .mockLocationDetected: return "A mock location is on, so there is no answer."
+        case .tampering: return "This device looks modified, so there is no answer."
+        case .attestationFailed: return "The device check failed."
+        case .permissionRequired: return "Location permission is needed."
+        case .licenseInactive: return "The license isn't active."
+        case .sdkNotRunning: return "The SDK isn't running."
+        case .futureTime: return "The question asks about a time in the future."
+        case .notYetReleased: return "This SDK can't answer this question yet."
+        case .callerContentNotEnabled: return "This request uses a feature the license doesn't include."
+        case .invalidSessionNonce, .invalidDecisionRef, .invalidDecisionTime, .invalidCallerContent:
+            return "The question wasn't valid."
+        default: return "No answer this time."
+        }
     }
 
     func levelLabel(_ l: ProofLevel) -> String {
@@ -442,6 +523,8 @@ final class AppModel: NSObject, ObservableObject, CLLocationManagerDelegate {
         case .country: return "COUNTRY"
         case .subdivision: return "SUBDIVISION"
         case .city: return "CITY"
+        case .continuousArea: return "CONTINUOUS_AREA"
+        case .continuousVolume: return "CONTINUOUS_VOLUME"
         default: return "—"
         }
     }

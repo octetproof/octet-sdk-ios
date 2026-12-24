@@ -10,7 +10,7 @@ the host app bundle by platform mandate.
 
 As of 2.0.0 the SDK activates by **attesting the app instance**: at
 `Octet.start` it proves the running app with **Apple App Attest** and bootstraps
-its licence from the Octet backend. There is no license key to paste; a device
+its licence from the Octet backend. A device
 that cannot attest and carries no sandbox token fails closed.
 
 **What you need**
@@ -20,9 +20,7 @@ that cannot attest and carries no sandbox token fails closed.
 - Your app registered with Octet, so the backend recognises it. Sign up at
   [octetproof.com](https://octetproof.com).
 
-`OctetConfig.licenseKey` is deprecated. `Octet.start` ignores it, so leave it
-out: `OctetConfig()` needs no arguments. Code that still passes it builds with a
-deprecation warning. It will be removed in the next major version.
+`OctetConfig()` needs no arguments.
 
 ### Simulator, CI, and debug builds — sandbox bootstrap
 
@@ -69,16 +67,15 @@ any code touches that API, even read-only. Missing the key produces:
 The strings are user-facing — write them in your product's voice; the
 copy above is a safe default.
 
-### Required only if you enable background location
+### Required only if you turn on `background`
 
-If you call `Octet.start(config:)` with an `OctetConfig` that turns on
-background location (i.e. you need proofs while the app is
-backgrounded), add these too:
+If you set `background` to `.quiet` or `.detailed` (see
+[Working while your app is closed](#working-while-your-app-is-closed)), add these too:
 
 ```xml
 <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-<string>This app uses background location to continue generating
-location proofs while you're not actively using it.</string>
+<string>This app uses background location to confirm your location
+while you're not actively using it.</string>
 
 <key>UIBackgroundModes</key>
 <array>
@@ -86,11 +83,8 @@ location proofs while you're not actively using it.</string>
 </array>
 ```
 
-Without these the SDK silently falls back to foreground-only operation
-when the app is backgrounded; the SDK itself does not crash, but proofs
-stop generating until the app returns to foreground. Background
-location updates are only enabled when both `backgroundLocationEnabled`
-is configured *and* the user grants `.authorizedAlways`.
+Without them the SDK does not crash. It logs one warning at `Octet.start` that names
+what is missing, and works only while your app is open.
 
 ### Future sensors
 
@@ -99,6 +93,37 @@ HealthKit), each one drags in its own usage-description key. Re-check
 this list when upgrading SDK major versions.
 
 ---
+
+## Working while your app is closed
+
+The SDK can keep working while your app is closed, and `background` on `OctetConfig`
+controls it. The default is `.quiet`. The SDK never asks for a permission: until your app has
+the setup listed below, it works only while your app is open. To switch the background
+off, set `.off`. With it off, the SDK stops collecting when your app leaves the screen and
+starts again when your app is back:
+
+```swift
+let sdk = try await Octet.start(config: OctetConfig(background: .off))
+```
+
+| `background` | What the SDK does | What the person sees |
+|---|---|---|
+| `.off` | Works only while your app is open. Registers nothing that wakes your app. | Nothing new. |
+| `.quiet` (default) | Keeps working while your app is closed. iOS wakes the SDK when the person moves. Your app can also ask for a proof while it is in the background. | Nothing. |
+| `.detailed` | The same as `.quiet` on iOS. On Android it also shows a notification. | Nothing. |
+
+`.quiet` and `.detailed` need:
+
+- the two `Info.plist` keys in [Required only if you turn on `background`](#required-only-if-you-turn-on-background)
+- the person's **Always** location grant, with Precise Location on
+- the person's Motion & Fitness grant
+- `Octet.start` called early at every launch, from
+  `application(_:didFinishLaunchingWithOptions:)`, because iOS relaunches your app in the
+  background and delivers to the SDK only once it has started
+
+If something is missing, `Octet.start` logs one line with the tag `OctetBackground` that
+names it, and the SDK keeps working while your app is open. A later `Octet.start` with
+`.off` turns the background off and removes everything the SDK registered.
 
 ## Proof-upload data handling
 
@@ -159,6 +184,13 @@ the SDK from receiving remote configuration. They add:
   caught at the SDK's public API boundary, with any message mapped to a fixed enum
   (`license` / `region_decode` / … / `unknown`) — never the raw message, never
   PII; capped at 50 distinct pairs.
+- **Location consistency counters.** Two counts made of fixed labels only. One
+  records whether the country the SDK reads from its built-in border map agrees
+  with the country it resolved, and a reason category when it does not. The
+  other records, at the first position after the app restarts, whether that
+  position is consistent with the last one the SDK stored, with the time gap and
+  the average speed between them as ranges. The stored position stays encrypted
+  on the device. Still no coordinates and no country codes.
 
 **Your control.** All of the above, base and gated, stops entirely when
 `telemetryEnabled = false`. No counters are recorded, the persisted file is
@@ -246,6 +278,7 @@ run-your-own-proxy mode.
 | `/v1/exposure` | `https://api.octetproof.com/v1/…` | **both SDKs**. Usage reporting. Sent only with `telemetryEnabled` on. Body not signed. |
 | `/v1/network/observe` | `https://api.octetproof.com/v1/…` | **both SDKs**. A `GET` with no body. |
 | `/v1/integrity/decode` | `https://api.octetproof.com/v1/…` | **both SDKs**. Sent only when your app calls `Octet.verifyOnline` with a Play Integrity decoder. Body not signed. |
+| `/v1/timestamp` | `https://api.octetproof.com/v1/…` | **both SDKs**. A `POST` that gets a timestamp receipt for background proofs. The reply is signed: never modify it. When the call fails, the SDK makes the proof without a receipt. |
 | `/ext/ipgeo/…` | optional, see "IP-based country hint" below | **iOS SDK only** — IP location hint |
 | `/ext/gnss/…` | `https://cddis.nasa.gov/archive/gnss/data/daily/…` (fallback `https://igs.ign.fr/pub/igs/data/…`) | **Android SDK only** — GNSS ephemeris (large files; may need NASA Earthdata credentials) |
 | `/ext/geo/…` | `https://api.octetproof.com/ext/geo/…` | **both SDKs**. **First-party & bearer-authed** — forward it like a `/v1/…` route (preserve `Authorization`, send `Host: api.octetproof.com`), not like the third-party `ext` routes above. |
@@ -440,25 +473,26 @@ actually achieved, and the acceptance decision lives at the verifier.
 
 ## Confidence score and assurance tier
 
-By default, the SDK reports **no confidence score and no assurance tier**:
+In this release the SDK reports **no confidence score**, and by default it reports **no
+assurance tier**:
 
-- `confidence` on a verdict or proof holds neutral values (`overallScore` and
-  `spoofingRiskScore` are `0`, `sensorContributions` and `flags` are empty), and
-  `toStr()` prints no `conf=`.
+- `confidence.overallScore` on a verdict or proof is `0`, and `toStr()` prints no
+  `conf=`.
 - `proof.spoofingVerdict` is `UNSPECIFIED` (`"UNSPECIFIED"` in JSON).
-- `Octet.verify` reports no tier: `ProofVerification.spoofingVerdict` is empty and a
-  `requireVerdict` option is ignored (its check reports "not checked").
+- `Octet.verify` reports no tier: `ProofVerification.spoofingVerdict` is empty.
+- There is no verdict category: `verdictCategory` is empty (see below).
 
-These fields are deprecated and will be removed in the next major release. The answer
-itself (`result`, `level`, `reason`, `achievableLevel`) is unchanged. If you need more
-device intelligence or your own scoring logic, Octet offers it as a custom feature or
-license.
+`overallScore` stays in the API and is always `0` in this release, whatever your licence
+enables. The answer itself (`result`, `level`, `reason`, `achievableLevel`) is unchanged.
+If you need more device intelligence or your own scoring logic, Octet offers it as a
+custom feature or license.
 
 Disc queries are unaffected: with `OctetConfig.advanced.acceptPlausibleContainment = true` a disc query can return a lower-assurance
 `YES`; with it off (the default) it returns `INDETERMINATE` instead. Tight tolerances
 only pass with a tight location fix.
 
----|---|
+| Tier | Meaning |
+|---|---|
 | `VERIFIED` | Corroborated: independent evidence supports the fix. |
 | `PLAUSIBLE` | Lower assurance: the fix is consistent with your query but is **not** independently corroborated. |
 
@@ -468,6 +502,37 @@ disc; with it off (the default) a disc query returns `INDETERMINATE` rather than
 a lower-assurance `YES`, preserving the stricter contract for existing callers.
 Tight tolerances only pass with a tight location fix. Gate on the tier that
 your use case requires; do not treat the region granularity alone as assurance.
+
+### Verdict categories (new in 4.0.0)
+
+Where Octet has enabled the assurance tier for your licence, `proof.verdictCategory` and
+`ProofVerification.verdictCategory` carry a category from 1 to 5 (`.level1` to `.level5`). It is a
+label for the signed tier. Nothing about it is signed, and the proof bytes are the same with
+or without it. With the tier off, both are `nil` and JSON has no `verdict_category`.
+
+| Level | `label` | Signed tier | Meaning |
+|---|---|---|---|
+| 5 | `HIGH` | `VERIFIED` | Independent evidence supports the location. |
+| 4 | `SUBSTANTIAL` | `PLAUSIBLE` | Nothing contradicts the location, but nothing independently corroborates it. |
+| 3 | `LOW` | none | The proof signs no tier: there is not enough evidence to grade it. |
+| 2 | `CONFLICTING` | `SUSPICIOUS` | The evidence disagrees with itself. |
+| 1 | `CONTRADICTED` | `NOT_PROVABLE` | The evidence does not support the location. |
+
+Build your logic on `level` and show `label`. In JSON the category is
+`"verdict_category":{"level":4,"label":"SUBSTANTIAL"}`. Handle all five levels.
+
+An iOS proof is `PLAUSIBLE` at best in this release, so its category is 4 at most.
+
+`Octet.verify` gives a category only when the tier is bound to the proof. A proof whose tier
+is not bound has no category, never `LOW`. The category describes the tier only, so check
+`isValid` first.
+
+Octet categories are not eIDAS levels of assurance and are not assessed against Implementing
+Regulation (EU) 2015/1502.
+
+**Showing a category to a person.** Don't present level 1 or 2 to a person as an accusation.
+An honest user can land there. Offer a retry or a human review rather than an automatic
+block.
 
 ---
 
@@ -730,9 +795,9 @@ boilerplate.
 
 ## Verifying your OctetSDK download
 
-Every release publishes a SHA-256 manifest and a build-provenance
-attestation so you can confirm the framework you pulled is the genuine,
-unmodified Octet artifact built by our release pipeline.
+Every release publishes a SHA-256 manifest, a keyless Sigstore signature over it, and
+signed SLSA build provenance for the framework. Use them to confirm the framework you
+pulled is the genuine, unmodified Octet artifact built by our release pipeline.
 
 **Swift Package Manager verifies the framework automatically.** The
 `checksum:` in `Package.swift` is checked against the downloaded
@@ -740,9 +805,10 @@ unmodified Octet artifact built by our release pipeline.
 no extra step is needed.
 
 **Carthage, CocoaPods, or a manual download — verify by hand.** Download
-`OctetSDK.xcframework.zip`, `SHASUMS256.txt`, and
-`OctetSDK.xcframework.zip.sigstore.json` from the release into one
-directory, then:
+`OctetSDK.xcframework.zip`, `SHASUMS256.txt`, `SHASUMS256.txt.sigstore.json` and
+`OctetSDK.xcframework.zip.provenance.sigstore.json` from the release into one
+directory, then run
+([cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3.x or later):
 
 ```sh
 # 1. Confirm the bytes match the published SHA-256.
@@ -751,23 +817,22 @@ shasum -a 256 -c SHASUMS256.txt
 # 2. Confirm the checksums were signed by the official release workflow
 #    (keyless Sigstore signature over the manifest).
 cosign verify-blob \
-  --certificate SHASUMS256.txt.pem \
-  --signature SHASUMS256.txt.sig \
+  --bundle SHASUMS256.txt.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github.com/octetproof/octet-sdk/\.github/workflows/release-ios\.yml@' \
   SHASUMS256.txt
 
-# 3. Confirm the archive was built by the official release workflow.
-gh attestation verify OctetSDK.xcframework.zip \
-  --bundle OctetSDK.xcframework.zip.sigstore.json \
-  --repo octetproof/octet-sdk
+# 3. Confirm the build provenance: the framework was built by the official
+#    release workflow from a tagged commit.
+cosign verify-blob-attestation \
+  --bundle OctetSDK.xcframework.zip.provenance.sigstore.json \
+  --type slsaprovenance1 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github.com/octetproof/octet-sdk/\.github/workflows/release-ios\.yml@' \
+  OctetSDK.xcframework.zip
 ```
 
-Steps 1–2 (checksum + keyless cosign signature) are the required verification and
-must both report success. Step 3 (`gh attestation verify`) applies only when a
-`.sigstore.json` build-provenance bundle is attached to the release. Current releases
-ship **without** one, so skip step 3 if no bundle is present. Steps 2–3 use the attached files offline —
-the GitHub CLI and cosign are needed, but no special repository access.
+All three steps must report success. You need cosign, but no access to any repository.
 
 ---
 

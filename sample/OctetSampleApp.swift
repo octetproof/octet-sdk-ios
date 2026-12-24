@@ -1,7 +1,7 @@
 import SwiftUI
 
-// The Octet sample app. License key comes from `LocalConfig.swift` (gitignored);
-// copy `LocalConfig.swift.example` and paste your key. See README.
+// The Octet sample app. Configuration comes from `LocalConfig.swift` (gitignored);
+// copy `LocalConfig.swift.example`. See README.
 
 @main
 struct OctetSampleApp: App {

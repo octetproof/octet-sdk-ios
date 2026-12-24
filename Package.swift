@@ -15,8 +15,8 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "OctetSDK",
-            url: "https://github.com/octetproof/octet-sdk-ios/releases/download/3.1.2/OctetSDK.xcframework.zip",
-            checksum: "08af799785d7fd59c5b9f9099318c291ef49389b651f89e53ba593a1a41c4b7d"
+            url: "https://github.com/octetproof/octet-sdk-ios/releases/download/4.0.0/OctetSDK.xcframework.zip",
+            checksum: "55c68a279a46ea7f965121ebb2ae392ddcb267ad07264c93d439b84e981fd7a3"
         ),
     ]
 )
